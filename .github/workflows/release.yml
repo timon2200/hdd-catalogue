@@ -95,20 +95,22 @@ jobs:
           encoded_zip = urllib.parse.quote(f"{app_name}.zip")
           download_url = f"https://github.com/timon2200/hdd-catalogue/releases/download/{tag}/{encoded_zip}"
 
-          sig_attr = f'\n        sparkle:edSignature="{signature}"' if signature else ""
-          item = f"""    <item>
-      <title>Version {version}</title>
-      <pubDate>{pub_date}</pubDate>
-      <sparkle:version>{build_num}</sparkle:version>
-      <sparkle:shortVersionString>{version}</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <enclosure
-        url="{download_url}"
-        length="{zip_size}"
-        type="application/octet-stream"{sig_attr}
-      />
-    </item>
-  </channel>"""
+          sig_line = f'\n        sparkle:edSignature="{signature}"' if signature else ""
+          item = (
+              f'    <item>\n'
+              f'      <title>Version {version}</title>\n'
+              f'      <pubDate>{pub_date}</pubDate>\n'
+              f'      <sparkle:version>{build_num}</sparkle:version>\n'
+              f'      <sparkle:shortVersionString>{version}</sparkle:shortVersionString>\n'
+              f'      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>\n'
+              f'      <enclosure\n'
+              f'        url="{download_url}"\n'
+              f'        length="{zip_size}"\n'
+              f'        type="application/octet-stream"{sig_line}\n'
+              f'      />\n'
+              f'    </item>\n'
+              f'  </channel>'
+          )
 
           appcast = pathlib.Path("appcast.xml")
           text = appcast.read_text(encoding="utf-8")

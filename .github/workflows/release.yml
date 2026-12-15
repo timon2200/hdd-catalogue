@@ -1,0 +1,142 @@
+name: Release & Update
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  SCHEME: "HDD Catalogue"
+  APP_NAME: "HDD Catalogue"
+  BUNDLE_ID: "io.github.timon2200.hdd-catalogue"
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Get Version
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          BUILD_NUM="${GITHUB_RUN_NUMBER}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_NUM=$BUILD_NUM" >> "$GITHUB_ENV"
+          echo "Building version: $VERSION (build $BUILD_NUM)"
+
+      - name: Build Archive
+        run: |
+          xcodebuild archive \
+            -project "HDD Catalogue.xcodeproj" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -archivePath "$RUNNER_TEMP/HDD_Catalogue.xcarchive" \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            ONLY_ACTIVE_ARCH=NO
+
+      - name: Export App
+        run: |
+          mkdir -p "$RUNNER_TEMP/export"
+          cp -R "$RUNNER_TEMP/HDD_Catalogue.xcarchive/Products/Applications/$APP_NAME.app" \
+                "$RUNNER_TEMP/export/$APP_NAME.app"
+          codesign --force --deep --sign - "$RUNNER_TEMP/export/$APP_NAME.app"
+
+      - name: Create ZIP
+        run: |
+          cd "$RUNNER_TEMP/export"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_NAME.app" "$APP_NAME.zip"
+          echo "ZIP_PATH=$RUNNER_TEMP/export/$APP_NAME.zip" >> "$GITHUB_ENV"
+
+      - name: Sign Update with Sparkle
+        if: env.SPARKLE_KEY != ''
+        env:
+          SPARKLE_KEY: ${{ secrets.SPARKLE_KEY }}
+        run: |
+          SPARKLE_VERSION="2.6.4"
+          curl -LO "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
+          mkdir -p sparkle-tools
+          tar -xf "Sparkle-${SPARKLE_VERSION}.tar.xz" -C sparkle-tools
+          SIGNATURE=$(printf '%s' "$SPARKLE_KEY" | sparkle-tools/bin/sign_update --ed-key-file - -p "$ZIP_PATH")
+          echo "SPARKLE_SIGNATURE=$SIGNATURE" >> "$GITHUB_ENV"
+          echo "Update signed successfully"
+
+      - name: Update Appcast
+        run: |
+          python3 - <<'PY'
+          import email.utils, os, pathlib, urllib.parse
+
+          version = os.environ["VERSION"]
+          build_num = os.environ["BUILD_NUM"]
+          tag = os.environ["GITHUB_REF_NAME"]
+          app_name = os.environ["APP_NAME"]
+          zip_path = pathlib.Path(os.environ["ZIP_PATH"])
+          zip_size = zip_path.stat().st_size
+          signature = os.environ.get("SPARKLE_SIGNATURE", "").strip()
+          pub_date = email.utils.formatdate(usegmt=True)
+          encoded_zip = urllib.parse.quote(f"{app_name}.zip")
+          download_url = f"https://github.com/timon2200/hdd-catalogue/releases/download/{tag}/{encoded_zip}"
+
+          sig_attr = f'\n        sparkle:edSignature="{signature}"' if signature else ""
+          item = f"""    <item>
+      <title>Version {version}</title>
+      <pubDate>{pub_date}</pubDate>
+      <sparkle:version>{build_num}</sparkle:version>
+      <sparkle:shortVersionString>{version}</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure
+        url="{download_url}"
+        length="{zip_size}"
+        type="application/octet-stream"{sig_attr}
+      />
+    </item>
+  </channel>"""
+
+          appcast = pathlib.Path("appcast.xml")
+          text = appcast.read_text(encoding="utf-8")
+          if "</channel>" not in text:
+              raise SystemExit("Invalid appcast.xml: missing </channel>")
+          appcast.write_text(text.replace("</channel>", item, 1), encoding="utf-8")
+          PY
+          cat appcast.xml
+
+      - name: Commit Appcast
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          git add appcast.xml
+          git commit -m "chore: update appcast for ${GITHUB_REF_NAME}" || echo "No changes to commit"
+          git push origin main
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "HDD Catalogue ${{ env.VERSION }}"
+          body: |
+            ## HDD Catalogue ${{ env.VERSION }}
+
+            ### Installation
+            1. Download `HDD Catalogue.zip` below
+            2. Unzip and drag **HDD Catalogue.app** into your **Applications** folder
+            3. Because this open-source build is **not signed with a paid Apple Developer ID**, macOS Gatekeeper may block the first launch. To allow it, run:
+               ```bash
+               xattr -cr "/Applications/HDD Catalogue.app"
+               ```
+               Then open the app normally (or build directly from source in Xcode).
+
+            ---
+            _Built automatically from tag ${{ github.ref_name }}_
+          files: ${{ env.ZIP_PATH }}
+          draft: false
+          prerelease: false
